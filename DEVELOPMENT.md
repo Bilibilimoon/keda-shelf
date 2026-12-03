@@ -331,7 +331,8 @@ python3 tools/smoke_test.py --help
 
    `/tmp/mg.env` 只需 `admin_user` / `admin_pass` / `wizard_port` 三项。
    验证：管理页能打开、授权目录后能扫描、健康检查正常、日志无异常。
-5. 提交前过隐私扫描（真实域名/IP/账号/路径/密钥），提交并打 tag：
+5. **每一次**提交前都过隐私扫描（真实域名/IP/账号/路径/密钥），尤其是文档、脚本类提交——
+   不要只在发版时扫一次。扫描通过后提交并打 tag：
    `git tag -a vX.Y.Z -m "<标题>" && git push origin main && git push origin vX.Y.Z`。
 6. 用 `gh` 建 Release 并上传 fpk（凭据见 §12.1，本机已登录 `Bilibilimoon`）：
 
