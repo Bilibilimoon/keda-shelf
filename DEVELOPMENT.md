@@ -331,11 +331,37 @@ python3 tools/smoke_test.py --help
 
    `/tmp/mg.env` 只需 `admin_user` / `admin_pass` / `wizard_port` 三项。
    验证：管理页能打开、授权目录后能扫描、健康检查正常、日志无异常。
-5. 提交前过隐私扫描（真实域名/IP/账号/路径/密钥），打 tag：
-   `git tag vX.Y.Z && git push --tags`。
-6. 用 GitHub API 建 Release 并上传 fpk（细粒度 PAT，仅本仓库 Contents 读写、
-   短有效期）；上传前对 fpk 解包再扫一次（产物不在 git 里）。
+5. 提交前过隐私扫描（真实域名/IP/账号/路径/密钥），提交并打 tag：
+   `git tag -a vX.Y.Z -m "<标题>" && git push origin main && git push origin vX.Y.Z`。
+6. 用 `gh` 建 Release 并上传 fpk（凭据见 §12.1，本机已登录 `Bilibilimoon`）：
+
+   ```bash
+   # gh 在 agent 用户的 $HOME/bin/gh，登录态在 $HOME/.config/gh（见 §12.1）
+   HTTPS_PROXY=http://127.0.0.1:7890 GH_CONFIG_DIR="$HOME/.config/gh" \
+     "$HOME/bin/gh" release create vX.Y.Z \
+     --title "<标题>" --notes-file release-notes-vX.Y.Z.md \
+     pkg/mangagate/mangagate.fpk
+   ```
+
+   上传前对 fpk 解包再扫一次（产物不在 git 里）。也可以直接用
+   `tools/release.sh vX.Y.Z "<标题>"`：它会校验工作区干净、跑 `build.sh`、
+   打 tag 推送并建 Release（不负责改版本号和写 release notes）。
+
 7. 在真机上用可达阅读器验证一遍（最大未自动化项）。
+
+### 12.1 发版凭据（由 agent 执行发版时使用）
+
+- **git push**：SSH key `~/.ssh/id_ed25519`（GitHub 账号 `Bilibilimoon`，即仓库
+  owner），`git config --global core.sshCommand` 已指向它；换机器时把 key 放到
+  运行 agent 的用户的 home 下即可，文档不写死绝对路径。
+- **gh CLI**：`$HOME/bin/gh`（2.106+），登录态在 `$HOME/.config/gh/hosts.yml`
+  （明文，勿提交）。
+- **代理**：gh 访问 GitHub API 必须走本机代理
+  （`HTTPS_PROXY=http://127.0.0.1:7890`），否则 device flow 与 Release 上传会超时。
+- **签名证书**：`fnpack cert` 管理，`build.sh` 自动签名。
+- 发版后核对：`gh release view vX.Y.Z --json assets`，资产 `mangagate.fpk`
+  应为 `uploaded` 且大小约 6.7 MB。
+
 
 ## 13. fnOS 平台坑
 
