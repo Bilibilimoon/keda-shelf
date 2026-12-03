@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 # Called after the user saves application settings. Restart the service so new
 # authorized directories (TRIM_DATA_ACCESSIBLE_PATHS) and TLS paths take effect.
 # Keep the previous running/stopped state.

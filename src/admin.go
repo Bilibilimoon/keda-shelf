@@ -4,6 +4,9 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -27,6 +30,12 @@ func (s *server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The full management bundle is only for NAS admins; everyone else gets a
+	// short read-only page instead of exposed markup and API listings.
+	if !isAdmin(r) {
+		s.writeReaderPage(w)
+		return
+	}
 	raw, err := adminFS.ReadFile("admin.html")
 	if err != nil {
 		http.Error(w, "missing admin page", http.StatusInternalServerError)
@@ -35,6 +44,43 @@ func (s *server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(raw)
+}
+
+func (s *server) writeReaderPage(w http.ResponseWriter) {
+	link := ""
+	if base := s.opdsBase(); base != "" {
+		link = base + "/opds/v1.2/catalog"
+	}
+	if link == "" {
+		link = "（管理员尚未授权漫画目录，请先在应用设置中授权）"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>可达书柜</title>
+<style>body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:36rem;margin:15vh auto;padding:0 1.2rem;line-height:1.7;color:#222}code{background:#f3f4f6;padding:.15rem .35rem;border-radius:.25rem;word-break:break-all}</style>
+</head><body>
+<h1>可达书柜</h1>
+<p>此页面供飞牛 NAS 管理员在桌面端管理书库。</p>
+<p>请在你常用的 OPDS 阅读器中添加以下地址，并在提示时使用你的应用账号和密码：</p>
+<p><code>%s</code></p>
+</body></html>`, html.EscapeString(link))
+}
+
+// opdsBase returns the LAN address readers should use, honouring TLS when a
+// certificate is configured (the same port still speaks plain HTTP).
+func (s *server) opdsBase() string {
+	ip := detectLANIP()
+	if ip == "" {
+		return ""
+	}
+	scheme := "http"
+	if s.tlsOn {
+		scheme = "https"
+	}
+	return scheme + "://" + ip + ":" + itoa(s.port)
 }
 
 type statusResp struct {
@@ -85,12 +131,9 @@ type scanProgressView struct {
 }
 
 func (s *server) apiStatus(w http.ResponseWriter, r *http.Request) {
-	series, _, at := s.lib.snapshot()
+	series, _, at := s.getLib().snapshot()
+	base := s.opdsBase()
 	ip := detectLANIP()
-	base := ""
-	if ip != "" {
-		base = "http://" + ip + ":" + itoa(s.port)
-	}
 	u := userFrom(r)
 	s.scanMu.Lock()
 	scanning := s.scanning
@@ -106,7 +149,7 @@ func (s *server) apiStatus(w http.ResponseWriter, r *http.Request) {
 	s.scanMu.Unlock()
 	resp := statusResp{
 		Version:      appVersion,
-		Ready:        s.lib.rootCount() > 0,
+		Ready:        s.getLib().rootCount() > 0,
 		Roots:        s.roots,
 		LibraryName:  s.cfg.LibraryName,
 		LANIP:        ip,
@@ -117,7 +160,7 @@ func (s *server) apiStatus(w http.ResponseWriter, r *http.Request) {
 		ScannedAt:    at.Format("2006-01-02 15:04:05"),
 		Scanning:     scanning,
 		ScanProgress: prog,
-		Problems:     len(s.lib.problemsSnapshot()),
+		Problems:     len(s.getLib().problemsSnapshot()),
 		TLS:          s.tlsOn,
 	}
 	if last != nil {
@@ -141,6 +184,10 @@ func (s *server) apiStatus(w http.ResponseWriter, r *http.Request) {
 		resp.User = u.Name
 		resp.IsAdmin = isAdmin(r)
 	}
+	if !isAdmin(r) {
+		// Absolute root paths are host layout, not needed by readers.
+		resp.Roots = nil
+	}
 	writeJSON(w, resp)
 }
 
@@ -159,8 +206,9 @@ type userView struct {
 }
 
 func (s *server) apiUsers(w http.ResponseWriter, r *http.Request) {
-	users := make([]userView, 0, len(s.users.Users))
-	for _, u := range s.users.Users {
+	all := s.users.snapshot()
+	users := make([]userView, 0, len(all))
+	for _, u := range all {
 		dirs := u.Dirs
 		if dirs == nil {
 			dirs = []string{}
@@ -178,7 +226,7 @@ type seriesView struct {
 }
 
 func (s *server) apiSeriesList(w http.ResponseWriter, r *http.Request) {
-	series, _, _ := s.lib.snapshot()
+	series, _, _ := s.getLib().snapshot()
 	out := make([]seriesView, 0, len(series))
 	for _, sr := range series {
 		out = append(out, seriesView{ID: sr.ID, Name: sr.Name, Rel: sr.Rel, Books: len(sr.Books)})
@@ -198,17 +246,18 @@ func (s *server) apiUserPerm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	u := s.users.find(req.Name)
-	if u == nil {
+	ok := s.users.update(req.Name, func(u *User) {
+		if !req.Restricted {
+			u.Restricted = false
+			u.Dirs = nil
+		} else {
+			u.Restricted = true
+			u.Dirs = normalizePermDirs(req.Dirs, s.grantedDirs())
+		}
+	})
+	if !ok {
 		writeErr(w, http.StatusNotFound, "用户不存在")
 		return
-	}
-	if !req.Restricted {
-		u.Restricted = false
-		u.Dirs = nil
-	} else {
-		u.Restricted = true
-		u.Dirs = normalizePermDirs(req.Dirs, s.grantedDirs())
 	}
 	if err := s.users.save(s.configDir); err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存失败")
@@ -220,7 +269,7 @@ func (s *server) apiUserPerm(w http.ResponseWriter, r *http.Request) {
 // grantedDirs returns every directory path that can be granted: each series
 // path plus all of its ancestors. Renamed or removed directories drop out.
 func (s *server) grantedDirs() map[string]bool {
-	series, _, _ := s.lib.snapshot()
+	series, _, _ := s.getLib().snapshot()
 	valid := map[string]bool{}
 	for _, sr := range series {
 		if sr.Rel == "/" {
@@ -296,7 +345,7 @@ func (s *server) apiAddUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "用户名只能包含字母、数字、._- ，最长 32 位")
 		return
 	}
-	if s.users.find(req.Name) != nil {
+	if _, ok := s.users.find(req.Name); ok {
 		writeErr(w, http.StatusConflict, "用户已存在")
 		return
 	}
@@ -307,7 +356,7 @@ func (s *server) apiAddUser(w http.ResponseWriter, r *http.Request) {
 	}
 	// User management belongs to the NAS admin. New accounts are always
 	// standard readers; the admin flag is never accepted from the client.
-	s.users.Users = append(s.users.Users, User{Name: req.Name, Hash: string(hash), Admin: false})
+	s.users.add(User{Name: req.Name, Hash: string(hash), Admin: false})
 	if err := s.users.save(s.configDir); err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存失败")
 		return
@@ -341,17 +390,15 @@ func (s *server) apiSetPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "密码至少 6 位")
 		return
 	}
-	u := s.users.find(req.Name)
-	if u == nil {
-		writeErr(w, http.StatusNotFound, "用户不存在")
-		return
-	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "无法更新密码")
 		return
 	}
-	u.Hash = string(hash)
+	if !s.users.update(req.Name, func(u *User) { u.Hash = string(hash) }) {
+		writeErr(w, http.StatusNotFound, "用户不存在")
+		return
+	}
 	if err := s.users.save(s.configDir); err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存失败")
 		return
@@ -360,7 +407,11 @@ func (s *server) apiSetPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) apiRescan(w http.ResponseWriter, r *http.Request) {
-	if s.lib.rootCount() == 0 {
+	if r.Header.Get("X-Requested-With") != "mangagate" {
+		writeErr(w, http.StatusForbidden, "bad request origin")
+		return
+	}
+	if s.getLib().rootCount() == 0 {
 		writeErr(w, http.StatusBadRequest, "尚未授权漫画目录")
 		return
 	}
@@ -369,7 +420,7 @@ func (s *server) apiRescan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) apiScanProblems(w http.ResponseWriter, r *http.Request) {
-	probs := s.lib.problemsSnapshot()
+	probs := s.getLib().problemsSnapshot()
 	if probs == nil {
 		probs = []scanProblem{}
 	}
@@ -402,7 +453,7 @@ func (s *server) runScan(auto bool) bool {
 		return false
 	}
 	s.scanning = true
-	prev := s.lib.booksByPath()
+	prev := s.getLib().booksByPath()
 	prog := &scanProgress{}
 	s.prog = prog
 	s.scanMu.Unlock()
@@ -415,7 +466,7 @@ func (s *server) runScan(auto bool) bool {
 
 		if auto {
 			s.scanMu.Lock()
-			unchanged := s.lib.fingerprint() == lib.fingerprint()
+			unchanged := s.getLib().fingerprint() == lib.fingerprint()
 			s.scanMu.Unlock()
 			if unchanged {
 				s.scanMu.Lock()
@@ -451,7 +502,7 @@ func (s *server) runScan(auto bool) bool {
 		}
 
 		s.scanMu.Lock()
-		s.lib = lib
+		s.setLib(lib)
 		s.scanning = false
 		s.lastScan = res
 		s.prog = nil
@@ -481,7 +532,7 @@ func (s *server) apiLog(w http.ResponseWriter, r *http.Request) {
 // matches, admin-supplied covers and a recent log excerpt, so a reinstall can
 // be reconfigured from one file.
 func (s *server) apiExport(w http.ResponseWriter, r *http.Request) {
-	series, _, _ := s.lib.snapshot()
+	series, _, _ := s.getLib().snapshot()
 	stats := map[string]any{
 		"series": len(series),
 		"books":  countBooks(series),
@@ -491,7 +542,17 @@ func (s *server) apiExport(w http.ResponseWriter, r *http.Request) {
 	// built-in cover.
 	overlay := s.meta.overlay()
 	overlay.ManualCovers = nil
+	// Deep-copy the overlay so a concurrent scrape cannot mutate the maps
+	// while the encoder walks them.
+	if raw, err := json.Marshal(overlay); err == nil {
+		var copy metaOverlay
+		if json.Unmarshal(raw, &copy) == nil {
+			overlay = copy
+		}
+	}
+	cfgCopy := *s.cfg
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition",
 		`attachment; filename="mangagate-export-`+time.Now().Format("20060102-150405")+`.json"`)
 	enc := json.NewEncoder(w)
@@ -499,8 +560,8 @@ func (s *server) apiExport(w http.ResponseWriter, r *http.Request) {
 	_ = enc.Encode(map[string]any{
 		"version":       appVersion,
 		"exported_at":   time.Now().Format(time.RFC3339),
-		"config":        s.cfg,
-		"users":         s.users.Users,
+		"config":        cfgCopy,
+		"users":         s.users.snapshot(),
 		"scraped":       overlay,
 		"manual_covers": s.exportManualCovers(),
 		"library":       stats,
@@ -574,19 +635,22 @@ func (s *server) apiImport(w http.ResponseWriter, r *http.Request) {
 	added, updated := 0, 0
 	for _, iu := range payload.Users {
 		name := strings.TrimSpace(iu.Name)
-		if name == "" || iu.Hash == "" || !validUsername(name) {
+		if name == "" || iu.Hash == "" || !validUsername(name) || !validBcryptHash(iu.Hash) {
+			// A non-bcrypt hash would lock the account out for good.
 			continue
 		}
-		if ex := s.users.find(name); ex != nil {
-			ex.Hash = iu.Hash
-			ex.Restricted = iu.Restricted
-			ex.Dirs = normalizePermDirs(iu.Dirs, s.grantedDirs())
+		dirs := normalizePermDirs(iu.Dirs, s.grantedDirs())
+		if s.users.update(name, func(u *User) {
+			u.Hash = iu.Hash
+			u.Restricted = iu.Restricted
+			u.Dirs = dirs
+		}) {
 			updated++
 		} else {
-			s.users.Users = append(s.users.Users, User{
+			s.users.add(User{
 				Name: name, Hash: iu.Hash,
 				Restricted: iu.Restricted,
-				Dirs:       normalizePermDirs(iu.Dirs, s.grantedDirs()),
+				Dirs:       dirs,
 			})
 			added++
 		}
@@ -714,7 +778,7 @@ type suggestView struct {
 // its match state, a pre-cleaned search term, the batch progress and the
 // pending suggestions.
 func (s *server) apiScrapeStatus(w http.ResponseWriter, r *http.Request) {
-	series, _, _ := s.lib.snapshot()
+	series, _, _ := s.getLib().snapshot()
 	rows := make([]scrapeSeriesRow, 0, len(series))
 	books := make([]scrapeBookRow, 0)
 	for _, sr := range series {
@@ -751,7 +815,7 @@ func (s *server) apiScrapeStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	suggestions := []suggestView{}
 	for id, cand := range s.meta.suggestions() {
-		sr := s.lib.findSeries(id)
+		sr := s.getLib().findSeries(id)
 		if sr == nil {
 			continue
 		}
@@ -908,10 +972,10 @@ func (s *server) apiScrapeIgnore(w http.ResponseWriter, r *http.Request) {
 // library; only real entries can receive an override.
 func (s *server) validCoverTarget(level, id string) bool {
 	if level == "series" {
-		return validScrapeID(id) && s.lib.findSeries(id) != nil
+		return validScrapeID(id) && s.getLib().findSeries(id) != nil
 	}
 	if level == "book" {
-		return validScrapeID(id) && s.lib.findBook(id) != nil
+		return validScrapeID(id) && s.getLib().findBook(id) != nil
 	}
 	return false
 }
@@ -958,15 +1022,34 @@ func (s *server) apiCoverManual(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "请填写 http/https 图片地址")
 		return
 	}
+	// Only public http(s) endpoints: a NAS admin's browser must not be able
+	// to make the server fetch internal devices or loop back to itself.
+	if !safeCoverURL(u) {
+		writeErr(w, http.StatusBadRequest, "该地址不允许作为封面来源，请使用公网图片地址")
+		return
+	}
 	hreq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, req.URL, nil)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "图片地址无效")
 		return
 	}
 	hreq.Header.Set("User-Agent", "mangagate/"+appVersion)
-	resp, err := newHTTPClient(s.scrapeProxy).Do(hreq)
+	client := newHTTPClient(s.scrapeProxy)
+	// Re-validate every redirect hop, otherwise a public URL can bounce to
+	// 127.0.0.1 or a private address.
+	client.CheckRedirect = func(nreq *http.Request, via []*http.Request) error {
+		if len(via) > 5 {
+			return errors.New("too many redirects")
+		}
+		if !safeCoverURL(nreq.URL) {
+			return errors.New("redirect to a forbidden address")
+		}
+		return nil
+	}
+	resp, err := client.Do(hreq)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "下载图片失败："+err.Error())
+		log.Printf("manual cover fetch %q failed: %v", req.URL, err)
+		writeErr(w, http.StatusBadGateway, "下载图片失败，请确认地址可访问后重试")
 		return
 	}
 	defer resp.Body.Close()
@@ -1049,7 +1132,7 @@ func (s *server) apiCoverPreview(w http.ResponseWriter, r *http.Request) {
 	var raw []byte
 	switch level {
 	case "series":
-		sr := s.lib.findSeries(id)
+		sr := s.getLib().findSeries(id)
 		if sr == nil {
 			http.NotFound(w, r)
 			return
@@ -1065,7 +1148,7 @@ func (s *server) apiCoverPreview(w http.ResponseWriter, r *http.Request) {
 		if len(raw) == 0 {
 			var b *Book
 			if sr.Cover != "" {
-				b = s.lib.findBook(sr.Cover)
+				b = s.getLib().findBook(sr.Cover)
 			}
 			if b == nil && len(sr.Books) > 0 {
 				b = sr.Books[0]
@@ -1077,7 +1160,7 @@ func (s *server) apiCoverPreview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "book":
-		b := s.lib.findBook(id)
+		b := s.getLib().findBook(id)
 		if b == nil {
 			http.NotFound(w, r)
 			return
@@ -1182,7 +1265,7 @@ func (s *server) runAutoScrape() {
 	}()
 	type target struct{ id, term, name string }
 	var list []target
-	series, _, _ := s.lib.snapshot()
+	series, _, _ := s.getLib().snapshot()
 	for _, sr := range series {
 		if s.meta.series(sr.ID) != nil || s.meta.isIgnored(sr.ID) {
 			continue

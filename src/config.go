@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -60,18 +61,14 @@ func loadConfig(configDir string) (*Config, error) {
 }
 
 func saveConfig(configDir string, cfg *Config) error {
-	if err := os.MkdirAll(configDir, 0o755); err != nil {
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := configPath(configDir) + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, configPath(configDir))
+	return writeFileAtomic(configPath(configDir), raw, 0o600)
 }
 
 // resolveRoots returns the directories currently granted by fnOS. Older saved
@@ -80,15 +77,12 @@ func resolveRoots(cfg *Config, envPaths string) []string {
 	set := map[string]bool{}
 	var out []string
 	add := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" || set[p] {
+		real, ok := validateRoot(p)
+		if !ok || set[real] {
 			return
 		}
-		if st, err := os.Stat(p); err != nil || !st.IsDir() {
-			return
-		}
-		set[p] = true
-		out = append(out, p)
+		set[real] = true
+		out = append(out, real)
 	}
 	for _, p := range strings.Split(envPaths, ":") {
 		add(p)
@@ -113,7 +107,8 @@ type User struct {
 }
 
 type UserStore struct {
-	Users []User `json:"users"`
+	mu    sync.RWMutex `json:"-"`
+	Users []User       `json:"users"`
 }
 
 func loadUsers(configDir string) (*UserStore, error) {
@@ -130,30 +125,66 @@ func loadUsers(configDir string) (*UserStore, error) {
 }
 
 func (s *UserStore) save(configDir string) error {
-	if err := os.MkdirAll(configDir, 0o755); err != nil {
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(s, "", "  ")
+	s.mu.RLock()
+	raw, err := json.MarshalIndent(struct {
+		Users []User `json:"users"`
+	}{Users: s.Users}, "", "  ")
+	s.mu.RUnlock()
 	if err != nil {
 		return err
 	}
-	tmp := usersPath(configDir) + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, usersPath(configDir))
+	return writeFileAtomic(usersPath(configDir), raw, 0o600)
 }
 
-func (s *UserStore) find(name string) *User {
+// find returns a copy of the named user so callers never read fields while a
+// concurrent password change rewrites them.
+func (s *UserStore) find(name string) (User, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for i := range s.Users {
 		if s.Users[i].Name == name {
-			return &s.Users[i]
+			return s.Users[i], true
 		}
 	}
-	return nil
+	return User{}, false
+}
+
+// snapshot returns a deep copy of every account for export/serialization.
+func (s *UserStore) snapshot() []User {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]User, len(s.Users))
+	for i, u := range s.Users {
+		out[i] = u
+		out[i].Dirs = append([]string(nil), u.Dirs...)
+	}
+	return out
+}
+
+func (s *UserStore) add(u User) {
+	s.mu.Lock()
+	s.Users = append(s.Users, u)
+	s.mu.Unlock()
+}
+
+func (s *UserStore) update(name string, fn func(*User)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Users {
+		if s.Users[i].Name == name {
+			fn(&s.Users[i])
+			return true
+		}
+	}
+	return false
 }
 
 func (s *UserStore) remove(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for i := range s.Users {
 		if s.Users[i].Name == name {
 			s.Users = append(s.Users[:i], s.Users[i+1:]...)
@@ -161,4 +192,26 @@ func (s *UserStore) remove(name string) bool {
 		}
 	}
 	return false
+}
+
+// validateRoot accepts only an existing real directory under /vol, so a
+// config value or wizard input can never point the scanner at system paths or
+// escape through a symlink. It returns the resolved path.
+func validateRoot(p string) (string, bool) {
+	p = strings.TrimSpace(p)
+	if p == "" || !filepath.IsAbs(p) {
+		return "", false
+	}
+	real, err := filepath.EvalSymlinks(filepath.Clean(p))
+	if err != nil {
+		return "", false
+	}
+	if real != "/vol" && !strings.HasPrefix(real, "/vol/") {
+		return "", false
+	}
+	st, err := os.Stat(real)
+	if err != nil || !st.IsDir() {
+		return "", false
+	}
+	return real, true
 }

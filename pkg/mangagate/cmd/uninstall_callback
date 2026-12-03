@@ -1,5 +1,49 @@
-#!/bin/bash
+#!/bin/sh
+# Called after the package files are removed. The uninstall wizard decides
+# whether app data is kept (default) or deleted. Comic directories are never
+# touched here.
 
-### This script is called after the user uninstalls the application.
+DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_ROOT="$(readlink -f "$DIR/..")"
+export TRIM_PKGVAR="${TRIM_PKGVAR:-$APP_ROOT/var}"
+export TRIM_PKGETC="${TRIM_PKGETC:-$APP_ROOT/etc}"
+
+ACTION_FILE="${TRIM_PKGVAR}/.uninstall_data_action"
+ACTION="${wizard_data_action:-}"
+if [ -z "${ACTION}" ] && [ -r "${ACTION_FILE}" ]; then
+    ACTION=$(head -n 1 "${ACTION_FILE}" | tr -d '[:space:]')
+fi
+if [ -z "${ACTION}" ]; then
+    ACTION=keep
+fi
+
+# safe_clear_dir removes the contents of this app's data/config directory only.
+# The path must be the platform location (/vol*/@appdata|@appconf/mangagate) or
+# the app-root fallback; anything else (for example a TRIM_* value inherited
+# from another process) is left untouched.
+safe_clear_dir() {
+    local dir="$1"
+    [ -n "${dir}" ] || return 1
+    case "${dir}" in
+        "$APP_ROOT/var"|"$APP_ROOT/etc"|/vol*/@appdata/mangagate|/vol*/@appconf/mangagate) ;;
+        *) return 1 ;;
+    esac
+    [ -d "${dir}" ] || return 0
+    find "${dir}" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
+    return 0
+}
+
+case "${ACTION}" in
+    delete)
+        # Stop is handled by uninstall_init. TRIM_PKGHOME is deliberately left
+        # alone: this app stores nothing there.
+        safe_clear_dir "${TRIM_PKGVAR}"
+        safe_clear_dir "${TRIM_PKGETC}"
+        ;;
+    keep|*)
+        # Default: keep var/etc so a reinstall can reuse users, config and
+        # caches. uninstall_init only stopped the service.
+        ;;
+esac
 
 exit 0

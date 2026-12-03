@@ -169,11 +169,7 @@ func (m *metaStore) persist() error {
 	if err != nil {
 		return err
 	}
-	tmp := m.file + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, m.file)
+	return writeFileAtomic(m.file, raw, 0o600)
 }
 
 func (m *metaStore) setSuggest(seriesID string, c *scrapeCandidate) error {

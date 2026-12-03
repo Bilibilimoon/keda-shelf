@@ -1,17 +1,58 @@
-#!/bin/bash
+#!/bin/sh
 # 可达书柜 (mangagate) lifecycle: start | stop | status
 
+DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_ROOT="$(readlink -f "$DIR/..")"
+# The platform normally provides these, but fall back to the app layout so the
+# script also works when invoked manually.
+export TRIM_APPDEST="${TRIM_APPDEST:-$APP_ROOT/target}"
+export TRIM_PKGVAR="${TRIM_PKGVAR:-$APP_ROOT/var}"
+export TRIM_PKGETC="${TRIM_PKGETC:-$APP_ROOT/etc}"
+
 LOG_FILE="${TRIM_PKGVAR}/app.log"
+LOG_MAX_BYTES=$((5 * 1024 * 1024))
 PID_FILE="${TRIM_PKGVAR}/app.pid"
 SOCKET="${TRIM_APPDEST}/mangagate.sock"
-PORT="${port:-${TRIM_SERVICE_PORT:-5080}}"
 
 case "$(uname -m)" in
     x86_64|amd64) BIN="${TRIM_APPDEST}/server/mangagate-amd64" ;;
     *)            BIN="${TRIM_APPDEST}/server/mangagate-arm64" ;;
 esac
 
-log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }
+# valid_port accepts only 1024-65535. Wizard values must be re-validated here.
+valid_port() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]
+}
+
+PORT=""
+for candidate in "${wizard_port:-}" "${port:-}" "${TRIM_SERVICE_PORT:-}"; do
+    if valid_port "$candidate"; then
+        PORT="$candidate"
+        break
+    fi
+done
+if [ -z "$PORT" ]; then
+    PORT=5080
+fi
+
+# rotate_log keeps app.log from growing without bound: one 5 MiB backup.
+rotate_log() {
+    [ -f "${LOG_FILE}" ] || return 0
+    local size
+    size=$(wc -c < "${LOG_FILE}" 2>/dev/null || echo 0)
+    if [ "${size:-0}" -gt "${LOG_MAX_BYTES}" ]; then
+        mv -f "${LOG_FILE}" "${LOG_FILE}.1" 2>/dev/null || true
+    fi
+}
+
+log_msg() {
+    mkdir -p "${TRIM_PKGVAR}" 2>/dev/null
+    rotate_log
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
+}
 fail_msg() { echo "$1" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true; }
 
 check_process() {
@@ -61,6 +102,7 @@ status_app() {
 
 start_app() {
     if status_app; then
+        log_msg "already running, pid $(read_pid)"
         return 0
     fi
     mkdir -p "${TRIM_PKGVAR}" "${TRIM_PKGETC}" 2>/dev/null
@@ -69,7 +111,10 @@ start_app() {
         fail_msg "程序文件缺失，请重新安装应用。"
         return 1
     fi
-    log_msg "starting 可达书柜 on port ${PORT}"
+    if [ -n "${wizard_port:-}" ] && ! valid_port "${wizard_port}"; then
+        log_msg "invalid wizard_port '${wizard_port}', using ${PORT}"
+    fi
+    log_msg "starting 可达书柜 on port ${PORT} (binary ${BIN})"
     "${BIN}" \
         --config "${TRIM_PKGETC}" \
         --data "${TRIM_PKGVAR}" \
@@ -94,14 +139,14 @@ start_app() {
             return 1
         fi
         if health_ok; then
-            log_msg "started, pid ${pid}"
+            log_msg "started, pid ${pid}, port ${PORT}"
             return 0
         fi
         sleep 0.5
     done
     # A large library may still be scanning; a live process counts as started.
     if check_process "${pid}"; then
-        log_msg "started with health pending, pid ${pid}"
+        log_msg "started with health pending, pid ${pid}, port ${PORT}"
         return 0
     fi
     fail_msg "服务未能启动，请查看日志：${LOG_FILE}"
@@ -123,9 +168,11 @@ stop_app() {
         sleep 0.5
     done
     if check_process "${pid}"; then
+        log_msg "pid ${pid} did not exit on TERM, sending KILL"
         kill -KILL "${pid}" 2>/dev/null
     fi
     rm -f "${PID_FILE}" "${SOCKET}"
+    log_msg "stopped pid ${pid}"
     return 0
 }
 

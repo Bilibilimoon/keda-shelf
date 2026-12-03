@@ -304,11 +304,7 @@ func (l *library) saveCache(file string) error {
 	if err != nil {
 		return err
 	}
-	tmp := file + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, file)
+	return writeFileAtomic(file, raw, 0o600)
 }
 
 // loadLibraryCache restores the library from a previous scan so restarts do

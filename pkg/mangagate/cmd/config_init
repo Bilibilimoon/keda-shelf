@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 
 ### This script is called before the user change environment variables in application setting page.
 

@@ -19,3 +19,4 @@ backup-*/
 .env
 mg.env
 __pycache__/
+src/mangagate

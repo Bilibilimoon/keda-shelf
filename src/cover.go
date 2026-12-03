@@ -38,7 +38,7 @@ const maxRarEntries = 2000
 // not be able to exhaust memory (decompression bomb) via the cover renderer.
 const (
 	decodeMaxBytes  = 32 << 20   // 32 MB of encoded image data
-	decodeMaxPixels = 40_000_000 // larger than 8K; any real comic page fits
+	decodeMaxPixels = 16_000_000 // covers only need a thumbnail, so cap hard
 )
 
 // manualCoverMaxBytes bounds an admin-supplied cover, whether uploaded or
@@ -109,16 +109,6 @@ func encodeOriginalJPEG(img image.Image) []byte {
 	return buf.Bytes()
 }
 
-// writeFileAtomic writes via a temporary name so a crash or a concurrent
-// reader never sees a half-written cover.
-func writeFileAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
 // saveManualCover validates admin-supplied image bytes, stores them re-encoded
 // as a full-size JPEG under covers/ and writes the serving thumbnail. Encoding
 // instead of storing the upload verbatim keeps the image cache uniform and
@@ -137,7 +127,7 @@ func saveManualCover(dataDir, level, id string, raw []byte) (string, error) {
 		return "", err
 	}
 	name := "manual-" + level + "-" + id + ".jpg"
-	if err := writeFileAtomic(filepath.Join(dir, name), out); err != nil {
+	if err := writeFileAtomic(filepath.Join(dir, name), out, 0o644); err != nil {
 		return "", err
 	}
 	if thumb := encodeCover(img); len(thumb) > 0 {
@@ -450,6 +440,13 @@ func decodeImageFile(path string) (image.Image, error) {
 		}
 		if len(b) > decodeMaxBytes {
 			return nil, errors.New("image data exceeds size limit")
+		}
+		cfg, err := bmp.DecodeConfig(bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > decodeMaxPixels {
+			return nil, errors.New("image dimensions exceed pixel limit")
 		}
 		return bmp.Decode(bytes.NewReader(b))
 	}

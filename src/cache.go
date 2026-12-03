@@ -44,7 +44,7 @@ func coverCacheUsage(dataDir string) cacheUsage {
 // validCoverCache is every cache file name reachable from the current library
 // and metadata. Anything else under covers/ is stale.
 func (s *server) validCoverCache() map[string]bool {
-	series, _, _ := s.lib.snapshot()
+	series, _, _ := s.getLib().snapshot()
 	valid := make(map[string]bool)
 	for _, sr := range series {
 		for _, b := range sr.Books {
@@ -147,13 +147,13 @@ func (s *server) bookCacheTargets(b *Book) map[string]bool {
 func (s *server) clearCacheFiles(level, id string) (map[string]bool, error) {
 	switch level {
 	case "book":
-		b := s.lib.findBook(id)
+		b := s.getLib().findBook(id)
 		if b == nil {
 			return nil, errors.New("找不到这本书")
 		}
 		return s.bookCacheTargets(b), nil
 	case "series":
-		sr := s.lib.findSeries(id)
+		sr := s.getLib().findSeries(id)
 		if sr == nil {
 			return nil, errors.New("找不到这个系列")
 		}

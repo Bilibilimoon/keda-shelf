@@ -9,8 +9,8 @@ import (
 	"flag"
 	"image"
 	"image/color"
-	_ "image/png"
 	"image/png"
+	_ "image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -62,10 +62,36 @@ func main() {
 	}
 }
 
-// scaleTo resizes the custom icon to the square target size.
+// scaleTo resizes the custom icon to the square target size and applies the
+// fnOS-style rounded-corner mask: the visual body is a rounded square and the
+// corners are transparent, matching system icons.
 func scaleTo(src image.Image, size int) image.Image {
+	scaled := image.NewRGBA(image.Rect(0, 0, size, size))
+	draw.CatmullRom.Scale(scaled, scaled.Bounds(), src, src.Bounds(), draw.Over, nil)
 	dst := image.NewRGBA(image.Rect(0, 0, size, size))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
+	const radiusRatio = 0.22
+	const samples = 4 // 4x4 supersampling keeps the 64 px corners smooth.
+	r := float64(size) * radiusRatio
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			inside := 0
+			for sy := 0; sy < samples; sy++ {
+				for sx := 0; sx < samples; sx++ {
+					fx := float64(x) + (float64(sx)+0.5)/samples
+					fy := float64(y) + (float64(sy)+0.5)/samples
+					if inRounded(fx, fy, 0, 0, float64(size), r) {
+						inside++
+					}
+				}
+			}
+			if inside == 0 {
+				continue
+			}
+			c := scaled.RGBAAt(x, y)
+			c.A = uint8(uint32(c.A) * uint32(inside) / uint32(samples*samples))
+			dst.SetRGBA(x, y, c)
+		}
+	}
 	return dst
 }
 
@@ -175,10 +201,18 @@ func fillPoly(img *image.RGBA, pts [][2]float64, c color.RGBA) {
 	minY, maxY := pts[0][1], pts[0][1]
 	minX, maxX := pts[0][0], pts[0][0]
 	for _, p := range pts {
-		if p[1] < minY { minY = p[1] }
-		if p[1] > maxY { maxY = p[1] }
-		if p[0] < minX { minX = p[0] }
-		if p[0] > maxX { maxX = p[0] }
+		if p[1] < minY {
+			minY = p[1]
+		}
+		if p[1] > maxY {
+			maxY = p[1]
+		}
+		if p[0] < minX {
+			minX = p[0]
+		}
+		if p[0] > maxX {
+			maxX = p[0]
+		}
 	}
 	b := img.Bounds()
 	for y := int(minY); y <= int(maxY); y++ {

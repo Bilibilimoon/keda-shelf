@@ -18,7 +18,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-const appVersion = "0.6.0"
+const appVersion = "0.6.1"
 const appSlug = "mangagate"
 
 func main() {
@@ -35,7 +35,7 @@ func main() {
 		tlsKey     = flag.String("tls-key", envOr("tls_key", ""), "TLS private key")
 		scrapeSrc  = flag.String("scrape-source", envOr("scrape_source", "anilist"), "metadata source: anilist | bangumi")
 		scrapeBase = flag.String("scrape-base", envOr("scrape_base", ""), "metadata source base URL override")
-		scrapePx   = flag.String("scrape-proxy", envOr("scrape_proxy", ""), "HTTP(S) proxy for scraping, e.g. http://192.168.1.2:7890")
+		scrapePx   = flag.String("scrape-proxy", envOr("scrape_proxy", ""), "HTTP(S) proxy for scraping, e.g. http://127.0.0.1:7890")
 		autoScan   = flag.String("auto-scan", envOr("auto_scan_minutes", ""), "automatic incremental rescan interval in minutes (0 disables)")
 	)
 	flag.Parse()
@@ -43,10 +43,10 @@ func main() {
 	log.SetFlags(log.LstdFlags)
 	log.Printf("可达书柜 (mangagate) %s starting", appVersion)
 
-	if err := os.MkdirAll(*configDir, 0o755); err != nil {
+	if err := os.MkdirAll(*configDir, 0o700); err != nil {
 		log.Fatalf("create config dir: %v", err)
 	}
-	if err := os.MkdirAll(*dataDir, 0o755); err != nil {
+	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		log.Fatalf("create data dir: %v", err)
 	}
 
@@ -73,8 +73,8 @@ func main() {
 	if len(roots) == 0 && cfg.Root != "" {
 		// No granted directory: fall back to an explicitly configured root so
 		// local development and manual setups still work.
-		if st, err := os.Stat(cfg.Root); err == nil && st.IsDir() {
-			roots = []string{cfg.Root}
+		if p, ok := validateRoot(cfg.Root); ok {
+			roots = []string{p}
 		}
 	}
 	cfg.Roots = roots
@@ -126,7 +126,6 @@ func main() {
 		users:       users,
 		configDir:   *configDir,
 		dataDir:     *dataDir,
-		lib:         lib,
 		limiter:     newRateLimiter(),
 		roots:       roots,
 		port:        port,
@@ -137,6 +136,7 @@ func main() {
 		scrapeProxy: *scrapePx,
 		scanEvery:   autoScanInterval(cfg),
 	}
+	s.setLib(lib)
 
 	if *scanOnly {
 		return
@@ -174,6 +174,8 @@ func main() {
 	tcpSrv := &http.Server{
 		Handler:           s.requireAuth(handler),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      10 * time.Minute,
 		IdleTimeout:       120 * time.Second,
 	}
 
@@ -186,11 +188,15 @@ func main() {
 		if err != nil {
 			log.Printf("gateway socket disabled: %v", err)
 		} else {
+			// 0660 keeps the gateway socket writable only for this app's own
+			// group (the fnOS gateway runs as root). Clients never reach it.
 			_ = os.Chmod(*socket, 0o660)
 			sockets = append(sockets, *socket)
 			gatewaySrv := &http.Server{
 				Handler:           s.gatewayAuth(stripPrefix(handler, "/app/"+appSlug)),
 				ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout:       30 * time.Second,
+				WriteTimeout:      10 * time.Minute,
 				IdleTimeout:       120 * time.Second,
 			}
 			servers = append(servers, gatewaySrv)
@@ -228,14 +234,9 @@ func main() {
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		series, _, _ := s.lib.snapshot()
-		writeJSON(w, map[string]any{
-			"status": "ok",
-			"ready":  s.lib.rootCount() > 0,
-			"series": len(series),
-			"books":  countBooks(series),
-			"uptime": int(time.Since(s.started).Seconds()),
-		})
+		// Deliberately minimal: this endpoint is anonymous on the LAN port and
+		// must not leak library size or paths.
+		writeJSON(w, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("/opds", s.handleOPDS)
 	mux.HandleFunc("/opds/", s.handleOPDS)
@@ -265,7 +266,21 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/cache/status", s.adminOnly(s.apiCacheStatus))
 	mux.HandleFunc("/api/cache/clear", s.adminOnly(s.apiCacheClear))
 	mux.HandleFunc("/", s.handleAdminPage)
-	return mux
+	return securityHeaders(mux)
+}
+
+// securityHeaders applies the baseline response hardening shared by every
+// route. The management page is embedded in the fnOS desktop iframe, so
+// frame-ancestors allows same-origin framing instead of X-Frame-Options.
+func securityHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/app/") {
+			w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'; object-src 'none'; base-uri 'none'")
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 func (s *server) adminOnly(h http.HandlerFunc) http.HandlerFunc {
@@ -281,9 +296,12 @@ func (s *server) adminOnly(h http.HandlerFunc) http.HandlerFunc {
 // stripPrefix lets the same handler serve the gateway path /app/<appname>/.
 func stripPrefix(h http.Handler, prefix string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, prefix) {
+		p := r.URL.Path
+		// Match the gateway prefix exactly: a sibling route such as
+		// /app/mangagateevils must not be rewritten into this app's tree.
+		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			r2 := r.Clone(r.Context())
-			p := strings.TrimPrefix(r.URL.Path, prefix)
+			p = strings.TrimPrefix(p, prefix)
 			if p == "" {
 				p = "/"
 			}
@@ -300,14 +318,14 @@ func resolvePort(flagVal, cfgPort int) int {
 	if flagVal > 0 {
 		return flagVal
 	}
-	if v := strings.TrimSpace(os.Getenv("port")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 65535 {
-			return n
-		}
-	}
-	if v := strings.TrimSpace(os.Getenv("TRIM_SERVICE_PORT")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 65535 {
-			return n
+	// Wizard fields become environment variables with the same name. Prefer
+	// wizard_port (the field introduced for fnOS 1.2.1200+), then the legacy
+	// port field, then the resolved manifest service_port.
+	for _, key := range []string{"wizard_port", "port", "TRIM_SERVICE_PORT"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 65535 {
+				return n
+			}
 		}
 	}
 	if cfgPort > 0 {
@@ -339,21 +357,23 @@ func ensureUsers(cfg *Config, store *UserStore, configDir, initUser, initPass st
 		log.Printf("admin password is shorter than 6 characters; refusing to create user")
 		return nil
 	}
-	existing := store.find(name)
+	_, exists := store.find(name)
 	hash, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	if existing != nil {
+	if exists {
 		// Only the explicit --init-pass flag overwrites an existing account.
 		if initUser != "" && initPass != "" {
-			existing.Hash = string(hash)
-			existing.Admin = true
+			store.update(name, func(u *User) {
+				u.Hash = string(hash)
+				u.Admin = true
+			})
 			return store.save(configDir)
 		}
 		return nil
 	}
-	store.Users = append(store.Users, User{Name: name, Hash: string(hash), Admin: true})
+	store.add(User{Name: name, Hash: string(hash), Admin: true})
 	cfg.AdminUser = name
 	log.Printf("created admin user %q", name)
 	return store.save(configDir)
@@ -383,8 +403,8 @@ func osWriteLastScan(dir string, d time.Duration) error {
 		"at":          time.Now().Format(time.RFC3339),
 		"duration_ms": d.Milliseconds(),
 	})
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "last-scan.json"), raw, 0o644)
+	return writeFileAtomic(filepath.Join(dir, "last-scan.json"), raw, 0o600)
 }

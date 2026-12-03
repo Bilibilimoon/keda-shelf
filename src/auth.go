@@ -32,6 +32,10 @@ type server struct {
 	// only through the configured proxy also work from the admin page.
 	scrapeProxy string
 
+	// libMu guards the lib pointer. A scan builds a fresh library and swaps it
+	// in; readers take the pointer once and keep using the immutable snapshot.
+	libMu sync.RWMutex
+
 	scanMu   sync.Mutex
 	scanning bool
 	prog     *scanProgress
@@ -48,6 +52,29 @@ type server struct {
 	autoDone    int
 	autoTotal   int
 	autoStop    bool
+}
+
+// dummyHash is compared against when the username is unknown so a failed
+// lookup costs the same as a failed password and usernames cannot be
+// enumerated by response timing.
+var dummyHash = func() []byte {
+	h, err := bcrypt.GenerateFromPassword([]byte("mangagate-placeholder"), bcrypt.DefaultCost)
+	if err != nil {
+		return []byte("$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvali")
+	}
+	return h
+}()
+
+func (s *server) getLib() *library {
+	s.libMu.RLock()
+	defer s.libMu.RUnlock()
+	return s.lib
+}
+
+func (s *server) setLib(lib *library) {
+	s.libMu.Lock()
+	s.lib = lib
+	s.libMu.Unlock()
 }
 
 func userFrom(r *http.Request) *User {
@@ -81,8 +108,14 @@ func (s *server) requireAuth(next http.Handler) http.Handler {
 			s.challenge(w)
 			return
 		}
-		u := s.users.find(name)
-		if u == nil || bcrypt.CompareHashAndPassword([]byte(u.Hash), []byte(pass)) != nil {
+		u, ok := s.users.find(name)
+		if !ok {
+			_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(pass))
+			s.limiter.fail(ip)
+			s.challenge(w)
+			return
+		}
+		if bcrypt.CompareHashAndPassword([]byte(u.Hash), []byte(pass)) != nil {
 			s.limiter.fail(ip)
 			s.challenge(w)
 			return
@@ -96,23 +129,26 @@ func (s *server) requireAuth(next http.Handler) http.Handler {
 }
 
 // gatewayAuth trusts requests arriving on the app's Unix socket: fnOS's gateway
-// has already validated the NAS session and forwards the user headers.
+// has already validated the NAS session and forwards the user headers. The
+// socket is only reachable by the gateway, so a request without the forwarded
+// identity is rejected instead of falling back to Basic Auth.
 func (s *server) gatewayAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if name := strings.TrimSpace(r.Header.Get("X-Trim-Username")); name != "" {
-			u := &User{
-				Name:    name,
-				Admin:   strings.EqualFold(r.Header.Get("X-Trim-Isadmin"), "true"),
-				Gateway: true,
-			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey, u)))
+		name := strings.TrimSpace(r.Header.Get("X-Trim-Username"))
+		if name == "" {
+			http.Error(w, "gateway identity headers missing", http.StatusUnauthorized)
 			return
 		}
-		s.requireAuth(next).ServeHTTP(w, r)
+		u := &User{
+			Name:    name,
+			Admin:   strings.EqualFold(r.Header.Get("X-Trim-Isadmin"), "true"),
+			Gateway: true,
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey, u)))
 	})
 }
 
@@ -161,7 +197,17 @@ func (l *rateLimiter) blocked(ip string) bool {
 func (l *rateLimiter) fail(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.failures[ip] = append(l.failures[ip], time.Now())
+	now := time.Now()
+	// Bound the map so a long-running server cannot accumulate one entry per
+	// source address forever.
+	if len(l.failures) > 1024 {
+		for k := range l.failures {
+			if len(l.prune(k, now)) == 0 {
+				delete(l.failures, k)
+			}
+		}
+	}
+	l.failures[ip] = append(l.failures[ip], now)
 }
 
 func (l *rateLimiter) reset(ip string) {

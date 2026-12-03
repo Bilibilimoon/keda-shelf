@@ -68,6 +68,16 @@
     transform: translateY(8px); transition: .2s; pointer-events: none;
   }
   .toast.show { opacity: 1; transform: none; }
+  .toast { z-index: 50; max-width: calc(100% - 40px); }
+  .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .dlg-form { display: flex; flex-direction: column; gap: 12px; }
+  .dlg-form label {
+    display: flex; flex-direction: column; gap: 6px; font-size: 13px;
+    color: var(--muted);
+  }
+  .dlg-form input { width: 100%; }
+  .form-error { color: #b91c1c; font-size: 13px; margin: 0; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .note { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px;
           padding: 12px 14px; font-size: 13px; color: #1e3a8a; margin-top: 12px; }
   .note b { display: block; margin-bottom: 4px; }
@@ -136,7 +146,28 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     white-space: pre-wrap; word-break: break-all; margin-top: 12px;
   }
-  @media (max-width: 620px) { .url-label { width: 100%; } }
+  @media (max-width: 620px) {
+    .url-label { width: 100%; }
+    .wrap { padding: 24px 14px 48px; }
+    .card { padding: 16px; }
+    #users { min-width: 460px; }
+    .perm-list, #roots { -webkit-overflow-scrolling: touch; }
+    .perm-list label { white-space: nowrap; }
+    .perm-list .perm-node { min-width: max-content; }
+    #roots { overflow-x: auto; }
+    .root-item { min-width: max-content; white-space: nowrap; }
+    dialog { width: calc(100% - 24px); padding: 16px; }
+  }
+  @media (max-width: 420px) {
+    .wrap { padding: 20px 10px 44px; }
+    header { flex-wrap: wrap; gap: 8px; }
+    .who { margin-left: 0; }
+    button, .btn { min-height: 40px; padding: 9px 14px; }
+    .form-row > input { flex: 1 1 100%; min-width: 0; }
+    .form-row > button, .form-row > .btn { flex: 1 1 calc(50% - 10px); }
+    .stats { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+    .toast { left: 10px; right: 10px; bottom: 10px; }
+  }
 </style>
 </head>
 <body>
@@ -152,7 +183,7 @@
     <div class="url-row">
       <span class="url-label">OPDS</span>
       <code class="url" id="opds">—</code>
-      <button onclick="copyText('opds')">复制</button>
+      <button onclick="copyText('opds')" aria-label="复制 OPDS 地址">复制</button>
     </div>
     <p class="hint">在可达阅读器的「OPDS 服务器」里填上面的地址，用户名和密码用下面「用户」里配置的账号。</p>
     <div class="note">
@@ -190,9 +221,11 @@
 
   <div class="card" id="userCard">
     <h2>用户</h2>
-    <table id="users"><thead>
-      <tr><th>用户</th><th>可见范围</th><th></th></tr>
-    </thead><tbody></tbody></table>
+    <div class="table-scroll">
+      <table id="users"><thead>
+        <tr><th scope="col">用户</th><th scope="col">可见范围</th><th scope="col">操作</th></tr>
+      </thead><tbody></tbody></table>
+    </div>
     <div class="form-row">
       <input type="text" id="newUser" placeholder="用户名">
       <input type="password" id="newPass" placeholder="密码（至少 6 位）">
@@ -235,10 +268,10 @@
     </p>
   </div>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
-<dialog id="permDlg">
-  <h2>可见范围：<span id="permUser"></span></h2>
+<dialog id="permDlg" aria-labelledby="permDlgTitle">
+  <h2 id="permDlgTitle">可见范围：<span id="permUser"></span></h2>
   <label style="display:flex;gap:8px;align-items:center;font-size:14px">
     <input type="checkbox" id="permRestrict"> 限制可见范围（仅勾选目录及其子内容可见）
   </label>
@@ -250,8 +283,29 @@
   <p class="hint">勾选一个目录后，它下面现有的和以后新增的漫画都会对该用户可见；只勾子目录则看不到同级其他目录。勾选任意目录会自动开启限制；关闭「限制」并保存则恢复全部可见。</p>
 </dialog>
 
-<dialog id="scrapeDlg">
-  <h2>匹配作品：<span id="scrapeTarget"></span></h2>
+<dialog id="passDlg" aria-labelledby="passDlgTitle">
+  <h2 id="passDlgTitle">修改密码：<span id="passUser"></span></h2>
+  <form class="dlg-form" id="passForm" novalidate>
+    <label for="passOld">当前密码
+      <input type="password" id="passOld" autocomplete="current-password" required>
+    </label>
+    <label for="passNew">新密码（至少 6 位）
+      <input type="password" id="passNew" autocomplete="new-password" minlength="6" required>
+    </label>
+    <label for="passNew2">确认新密码
+      <input type="password" id="passNew2" autocomplete="new-password" minlength="6" required>
+    </label>
+    <p class="form-error" id="passErr" role="alert" aria-live="assertive" style="display:none"></p>
+    <p class="hint" style="margin:0">当前密码仅用于本页操作确认，不会被提交或保存。</p>
+    <div class="form-row" style="margin-top:0">
+      <button class="primary" type="submit">保存</button>
+      <button type="button" data-close="passDlg">取消</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="scrapeDlg" aria-labelledby="scrapeDlgTitle">
+  <h2 id="scrapeDlgTitle">匹配作品：<span id="scrapeTarget"></span></h2>
   <div class="form-row" style="margin-top:0">
     <input type="text" id="scrapeTerm" placeholder="作品名（可修改后回车）" style="flex:1">
     <button class="primary" onclick="doScrapeSearch()">搜索</button>
@@ -263,8 +317,8 @@
   <p class="hint">点击候选条目完成匹配；缩略图来自 Bangumi。</p>
 </dialog>
 
-<dialog id="coverDlg">
-  <h2>封面：<span id="coverTarget"></span></h2>
+<dialog id="coverDlg" aria-labelledby="coverDlgTitle">
+  <h2 id="coverDlgTitle">封面：<span id="coverTarget"></span></h2>
   <div style="display:flex;gap:14px;align-items:flex-start">
     <img id="coverPreview" alt="" style="width:120px;height:168px;object-fit:cover;border:1px solid var(--line);border-radius:8px;background:#f0f4fa;flex:none">
     <div style="flex:1;display:flex;flex-direction:column;gap:8px">
@@ -294,6 +348,41 @@ function toast(msg) {
   t.classList.add("show");
   setTimeout(() => t.classList.remove("show"), 2200);
 }
+
+// --- chunked rendering ---
+// Large lists are appended in RENDER_CHUNK-item batches, yielding to the
+// browser between batches so the page stays responsive. requestIdleCallback
+// is preferred; setTimeout is the fallback for browsers without it.
+const RENDER_CHUNK = 200;
+let renderSeq = 0;
+
+function scheduleIdle(fn) {
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(() => fn(), { timeout: 300 });
+  } else {
+    setTimeout(fn, 16);
+  }
+}
+
+function renderInChunks(box, items, renderItem, done) {
+  const seq = ++renderSeq;
+  box.dataset.renderSeq = String(seq);
+  box.innerHTML = "";
+  if (!items.length) { if (done) done(); return; }
+  let i = 0;
+  function next() {
+    // A newer render on the same box supersedes this one.
+    if (Number(box.dataset.renderSeq) !== seq) return;
+    const end = Math.min(i + RENDER_CHUNK, items.length);
+    const html = items.slice(i, end).map(renderItem).join("");
+    i = end;
+    box.insertAdjacentHTML("beforeend", html);
+    if (i < items.length) scheduleIdle(next);
+    else if (done) done();
+  }
+  scheduleIdle(next);
+}
+
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -428,18 +517,29 @@ async function loadUsers() {
       return;
     }
     body.innerHTML = d.users.map((u) => {
+      const name = escAttr(u.name);
       const scope = u.restricted
         ? '<td title="' + escAttr((u.dirs || []).join("\n")) + '">仅 ' + (u.dirs || []).length + " 个目录</td>"
         : "<td>全部</td>";
       return "<tr><td>" + escHtml(u.name) + "</td>" + scope +
         '<td class="actions">' +
-        '<button onclick="openPerm(\'' + escAttr(u.name) + '\')">权限</button> ' +
-        '<button onclick="setPass(\'' + escAttr(u.name) + '\')">改密码</button> ' +
-        '<button class="danger" onclick="delUser(\'' + escAttr(u.name) + '\')">删除</button>' +
+        '<button data-act="perm" data-name="' + name + '" aria-label="设置 ' + name + ' 的可见范围">权限</button> ' +
+        '<button data-act="pass" data-name="' + name + '" aria-label="修改 ' + name + ' 的密码">改密码</button> ' +
+        '<button class="danger" data-act="delete" data-name="' + name + '" aria-label="删除用户 ' + name + '">删除</button>' +
         "</td></tr>";
     }).join("");
   } catch (e) { /* 普通用户看不到用户列表 */ }
 }
+
+$("users").addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button[data-act]");
+  if (!btn) return;
+  const name = btn.dataset.name;
+  if (!name) return;
+  if (btn.dataset.act === "perm") openPerm(name);
+  else if (btn.dataset.act === "pass") openPass(name);
+  else if (btn.dataset.act === "delete") delUser(name);
+});
 
 let permName = null;
 
@@ -468,13 +568,62 @@ function permBuildTree(series) {
   return root;
 }
 
-function permRenderNode(node) {
-  const label = '<label><input type="checkbox" data-dir="' + escAttr(node.full) + '">' +
-    escHtml(node.name) + "（" + node.books + " 本）</label>";
+// permMakeNode builds one tree node as DOM elements (no HTML string), so
+// directory names supplied by the library never need escaping here.
+function permMakeNode(node, allowed) {
   const kids = permSortKids(node);
-  if (!kids.length) return '<div class="perm-node">' + label + "</div>";
-  return '<details class="perm-node"><summary>' + label + "</summary><div>" +
-    kids.map(permRenderNode).join("") + "</div></details>";
+  const label = document.createElement("label");
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.dataset.dir = node.full;
+  box.checked = allowed.has(node.full);
+  label.appendChild(box);
+  label.appendChild(document.createTextNode(node.name + "（" + node.books + " 本）"));
+  if (!kids.length) {
+    const leaf = document.createElement("div");
+    leaf.className = "perm-node";
+    leaf.appendChild(label);
+    return { el: leaf, kids, childBox: null };
+  }
+  const details = document.createElement("details");
+  details.className = "perm-node";
+  const summary = document.createElement("summary");
+  summary.appendChild(label);
+  const childBox = document.createElement("div");
+  details.appendChild(summary);
+  details.appendChild(childBox);
+  return { el: details, kids, childBox };
+}
+
+// permRenderTree appends nodes breadth-first in ~200-node batches so a large
+// permission tree does not block the dialog from opening.
+function permRenderTree(box, kids, allowed, done) {
+  const seq = ++renderSeq;
+  box.dataset.renderSeq = String(seq);
+  box.innerHTML = "";
+  if (!kids.length) {
+    box.innerHTML = '<div class="empty">暂无可选目录，请先扫描漫画库</div>';
+    if (done) done();
+    return;
+  }
+  const queue = kids.map((node) => ({ node, parent: box }));
+  let head = 0;
+  function next() {
+    // A newer tree render supersedes this one.
+    if (Number(box.dataset.renderSeq) !== seq) return;
+    let budget = RENDER_CHUNK;
+    while (head < queue.length && budget-- > 0) {
+      const item = queue[head++];
+      const built = permMakeNode(item.node, allowed);
+      item.parent.appendChild(built.el);
+      if (built.childBox) {
+        for (const kid of built.kids) queue.push({ node: kid, parent: built.childBox });
+      }
+    }
+    if (head < queue.length) scheduleIdle(next);
+    else if (done) done();
+  }
+  scheduleIdle(next);
 }
 
 // Toggling a node sweeps every descendant: checked+locked when the parent is
@@ -507,23 +656,23 @@ async function openPerm(name) {
     if (!u) return toast("用户不存在");
     $("permUser").textContent = name;
     $("permRestrict").checked = !!u.restricted;
+    const allowed = new Set(u.dirs || []);
     const root = permBuildTree(sd.series);
     const kids = permSortKids(root);
-    $("permTree").innerHTML = kids.length
-      ? kids.map(permRenderNode).join("")
-      : '<div class="empty">暂无可选目录，请先扫描漫画库</div>';
-    const allowed = new Set(u.dirs || []);
-    // Document order puts ancestors first, so each sweep reaches fresh nodes.
-    $("permTree").querySelectorAll("input[data-dir]").forEach((box) => {
-      box.checked = allowed.has(box.dataset.dir);
-      if (box.checked) permSweep(box);
-    });
-    permUpdateIndeterminate();
-    // Tree starts fully collapsed; only branches with existing grants unfold.
-    $("permTree").querySelectorAll("details.perm-node").forEach((d) => {
-      if (d.querySelector("input:checked")) d.open = true;
-    });
+    const tree = $("permTree");
     $("permDlg").showModal();
+    $("permRestrict").focus();
+    permRenderTree(tree, kids, allowed, () => {
+      // Document order puts ancestors first, so each sweep reaches fresh nodes.
+      tree.querySelectorAll("input[data-dir]").forEach((box) => {
+        if (box.checked) permSweep(box);
+      });
+      permUpdateIndeterminate();
+      // Tree starts fully collapsed; only branches with existing grants unfold.
+      tree.querySelectorAll("details.perm-node").forEach((d) => {
+        if (d.querySelector("input:checked")) d.open = true;
+      });
+    });
   } catch (e) { toast(e.message); }
 }
 
@@ -579,43 +728,49 @@ async function loadScrape(force) {
     for (const b of d.books || []) {
       (bySeries[b.series_id] = bySeries[b.series_id] || []).push(b);
     }
-    $("scrapeList").innerHTML = (d.series || []).map((sr) => {
-      const books = bySeries[sr.id] || [];
-      const inner = books.map((b) => {
-        const badge = b.scraped
-          ? "已匹配" + (b.match_title ? "：" + escHtml(b.match_title) : "")
-          : (b.embedded ? "内嵌元数据" : "无信息");
-        return '<div class="scrape-book">' +
-          '<span class="scrape-name">' + escHtml(b.title) + '</span>' +
-          '<span class="scrape-meta">' + (b.manual ? "手动封面 · " : "") + badge + '</span>' +
+    const series = d.series || [];
+    const box = $("scrapeList");
+    if (!series.length) {
+      box.innerHTML = '<div class="empty">暂无系列</div>';
+    } else {
+      renderInChunks(box, series, (sr) => {
+        const books = bySeries[sr.id] || [];
+        const inner = books.map((b) => {
+          const badge = b.scraped
+            ? "已匹配" + (b.match_title ? "：" + escHtml(b.match_title) : "")
+            : (b.embedded ? "内嵌元数据" : "无信息");
+          return '<div class="scrape-book">' +
+            '<span class="scrape-name">' + escHtml(b.title) + '</span>' +
+            '<span class="scrape-meta">' + (b.manual ? "手动封面 · " : "") + badge + '</span>' +
+            '<span class="scrape-actions">' +
+            '<button data-act="cover" data-level="book" data-id="' + escAttr(b.id) + '"' +
+            ' data-label="' + escAttr(b.title) + '" data-manual="' + (b.manual ? 1 : 0) + '">封面</button>' +
+            ' <button data-act="clear-cache" data-level="book" data-id="' + escAttr(b.id) + '">清缓存</button>' +
+            ' <button data-act="search" data-level="book" data-id="' + escAttr(b.id) + '"' +
+            ' data-term="' + escAttr(b.term || b.title) + '" data-label="' + escAttr(b.title) + '">搜索</button>' +
+            (b.scraped
+              ? ' <button class="danger" data-act="remove" data-level="book" data-id="' + escAttr(b.id) + '">清除</button>'
+              : "") +
+            "</span></div>";
+        }).join("");
+        return '<details class="scrape-node"><summary>' +
+          '<span class="scrape-name">' + escHtml(sr.name) + '</span>' +
+          '<span class="scrape-meta">' + escHtml(sr.rel) + " · " + escHtml(sr.books) + " 本 · " +
+          (sr.manual ? "手动封面 · " : "") +
+          (sr.scraped ? "已匹配：" + escHtml(sr.title) : "未匹配") + "</span>" +
           '<span class="scrape-actions">' +
-          '<button data-act="cover" data-level="book" data-id="' + escAttr(b.id) + '"' +
-          ' data-label="' + escAttr(b.title) + '" data-manual="' + (b.manual ? 1 : 0) + '">封面</button>' +
-          ' <button data-act="clear-cache" data-level="book" data-id="' + escAttr(b.id) + '">清缓存</button>' +
-          ' <button data-act="search" data-level="book" data-id="' + escAttr(b.id) + '"' +
-          ' data-term="' + escAttr(b.term || b.title) + '" data-label="' + escAttr(b.title) + '">搜索</button>' +
-          (b.scraped
-            ? ' <button class="danger" data-act="remove" data-level="book" data-id="' + escAttr(b.id) + '">清除</button>'
+          '<button data-act="cover" data-level="series" data-id="' + escAttr(sr.id) + '"' +
+          ' data-label="' + escAttr(sr.name) + '" data-manual="' + (sr.manual ? 1 : 0) + '">封面</button>' +
+          ' <button data-act="clear-cache" data-level="series" data-id="' + escAttr(sr.id) + '">清缓存</button>' +
+          ' <button data-act="search" data-level="series" data-id="' + escAttr(sr.id) + '"' +
+          ' data-term="' + escAttr(sr.term || sr.name) + '" data-label="' + escAttr(sr.name) + '">搜索</button>' +
+          (sr.scraped
+            ? ' <button class="danger" data-act="remove" data-level="series" data-id="' + escAttr(sr.id) + '">清除</button>'
             : "") +
-          "</span></div>";
-      }).join("");
-      return '<details class="scrape-node"><summary>' +
-        '<span class="scrape-name">' + escHtml(sr.name) + '</span>' +
-        '<span class="scrape-meta">' + escHtml(sr.rel) + " · " + sr.books + " 本 · " +
-        (sr.manual ? "手动封面 · " : "") +
-        (sr.scraped ? "已匹配：" + escHtml(sr.title) : "未匹配") + "</span>" +
-        '<span class="scrape-actions">' +
-        '<button data-act="cover" data-level="series" data-id="' + escAttr(sr.id) + '"' +
-        ' data-label="' + escAttr(sr.name) + '" data-manual="' + (sr.manual ? 1 : 0) + '">封面</button>' +
-        ' <button data-act="clear-cache" data-level="series" data-id="' + escAttr(sr.id) + '">清缓存</button>' +
-        ' <button data-act="search" data-level="series" data-id="' + escAttr(sr.id) + '"' +
-        ' data-term="' + escAttr(sr.term || sr.name) + '" data-label="' + escAttr(sr.name) + '">搜索</button>' +
-        (sr.scraped
-          ? ' <button class="danger" data-act="remove" data-level="series" data-id="' + escAttr(sr.id) + '">清除</button>'
-          : "") +
-        "</span></summary>" +
-        '<div class="scrape-books">' + (inner || '<div class="empty">无书</div>') + "</div></details>";
-    }).join("") || '<div class="empty">暂无系列</div>';
+          "</span></summary>" +
+          '<div class="scrape-books">' + (inner || '<div class="empty">无书</div>') + "</div></details>";
+      });
+    }
     renderAuto(d);
     if (force) toast("已刷新");
     const a = d.auto || {};
@@ -644,7 +799,7 @@ function renderAuto(d) {
         '<span class="scrape-meta">→ ' + escHtml(x.candidate.title) +
         (x.candidate.date ? "（" + escHtml(x.candidate.date) + "）" : "") + "</span>" +
         '<span class="scrape-actions">' +
-        '<button data-act="apply-suggest" data-id="' + escAttr(x.series_id) + '" data-sid="' + x.candidate.id + '">应用</button> ' +
+        '<button data-act="apply-suggest" data-id="' + escAttr(x.series_id) + '" data-sid="' + escAttr(x.candidate.id) + '">应用</button> ' +
         '<button class="danger" data-act="ignore-suggest" data-id="' + escAttr(x.series_id) + '">忽略</button>' +
         "</span></div>").join("")
     : "";
@@ -711,7 +866,7 @@ async function doImport(input) {
   try {
     const res = await fetch("api/import", {
       method: "POST",
-      headers: { "X-Requested-With": "mangagate" },
+      headers: { "X-Requested-With": "mangagate", "Content-Type": "application/json" },
       credentials: "same-origin",
       body: f,
     });
@@ -747,7 +902,7 @@ async function doScrapeSearch() {
       body: JSON.stringify({ term }),
     });
     box.innerHTML = (d.candidates || []).map((c) =>
-      '<div class="scrape-cand" data-sid="' + c.id + '">' +
+      '<div class="scrape-cand" data-sid="' + escAttr(c.id) + '">' +
       (c.image ? '<img src="' + escAttr(c.image) + '" loading="lazy" alt="">' : "") +
       '<div class="scrape-cand-text"><b>' + escHtml(c.title) + "</b>" +
       (c.orig && c.orig !== c.title
@@ -820,6 +975,7 @@ function openCover(level, id, label, manual) {
   $("coverResetBtn").style.display = manual ? "" : "none";
   refreshCoverPreview();
   $("coverDlg").showModal();
+  $("coverFile").focus();
 }
 
 function coverChanged() {
@@ -938,15 +1094,58 @@ async function delUser(name) {
   } catch (e) { toast(e.message); }
 }
 
-async function setPass(name) {
-  const pass = prompt("输入 " + name + " 的新密码（至少 6 位）");
-  if (!pass) return;
-  if (pass.length < 6) return toast("密码至少 6 位");
-  try {
-    await api("api/users/password", { method: "POST", body: JSON.stringify({ name, password: pass }) });
-    toast("密码已更新");
-  } catch (e) { toast(e.message); }
+// --- change password dialog ---
+
+let passName = null;
+
+function passError(msg) {
+  const box = $("passErr");
+  box.textContent = msg;
+  box.style.display = "";
 }
+
+function openPass(name) {
+  passName = name;
+  $("passUser").textContent = name;
+  $("passOld").value = "";
+  $("passNew").value = "";
+  $("passNew2").value = "";
+  $("passErr").textContent = "";
+  $("passErr").style.display = "none";
+  $("passDlg").showModal();
+  $("passOld").focus();
+}
+
+async function submitPass() {
+  if (!passName) return;
+  const oldPass = $("passOld").value;
+  const pass = $("passNew").value;
+  const pass2 = $("passNew2").value;
+  if (!oldPass) return passError("请输入当前密码");
+  if (pass.length < 6) return passError("新密码至少 6 位");
+  if (pass !== pass2) return passError("两次输入的新密码不一致");
+  try {
+    // API 只接收目标用户名和新密码；当前密码仅作本页操作确认。
+    await api("api/users/password", {
+      method: "POST",
+      body: JSON.stringify({ name: passName, password: pass }),
+    });
+    $("passDlg").close();
+    toast("密码已更新");
+  } catch (e) { passError(e.message); }
+}
+
+$("passForm").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  submitPass();
+});
+
+$("passDlg").addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-close]");
+  if (btn) $(btn.dataset.close).close();
+});
+
+$("passDlg").addEventListener("close", () => { passName = null; });
 
 function copyText(id) {
   const text = $(id).textContent;
@@ -969,8 +1168,33 @@ function escHtml(s) {
 }
 function escAttr(s) { return escHtml(s); }
 
+// --- polling ---
+// The 5s status poll is paused while the tab is hidden and resumes (with an
+// immediate refresh) when the page becomes visible again.
+let statusTimer = null;
+
+function startStatusPolling() {
+  if (document.hidden || statusTimer !== null) return;
+  statusTimer = setInterval(loadStatus, 5000);
+}
+
+function stopStatusPolling() {
+  if (statusTimer === null) return;
+  clearInterval(statusTimer);
+  statusTimer = null;
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    stopStatusPolling();
+  } else {
+    startStatusPolling();
+    loadStatus();
+  }
+});
+
 loadStatus();
-setInterval(loadStatus, 5000);
+startStatusPolling();
 </script>
 </body>
 </html>

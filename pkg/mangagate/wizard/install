@@ -35,10 +35,10 @@
       },
       {
         "type": "text",
-        "field": "port",
+        "field": "wizard_port",
         "label": "服务端口",
         "initValue": "5080",
-        "helpText": "App 通过 NAS 的 IP 加这个端口连接，默认 5080",
+        "helpText": "App 通过 NAS 的 IP 加这个端口连接，默认 5080；安装后可在应用设置里修改",
         "rules": [
           {
             "required": true,

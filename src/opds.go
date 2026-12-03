@@ -213,7 +213,7 @@ func pageEntries(r *http.Request, f *opdsFeed, entries []opdsEntry, per int) []o
 }
 
 func (s *server) serveRootFeed(w http.ResponseWriter, r *http.Request) {
-	series, _, at := s.lib.snapshot()
+	series, _, at := s.getLib().snapshot()
 	perm := reqPerm(r)
 	f := s.newFeed(r, "root", s.cfg.LibraryName, kindNav)
 	f.Updated = at.UTC().Format(time.RFC3339)
@@ -287,7 +287,7 @@ func (s *server) serveLibraryFeed(w http.ResponseWriter, r *http.Request, name s
 		http.NotFound(w, r)
 		return
 	}
-	series, _, at := s.lib.snapshot()
+	series, _, at := s.getLib().snapshot()
 	perm := reqPerm(r)
 	f := s.newFeed(r, "lib:"+name, name, kindNav)
 	f.Updated = at.UTC().Format(time.RFC3339)
@@ -307,7 +307,7 @@ func (s *server) serveLibraryFeed(w http.ResponseWriter, r *http.Request, name s
 
 // serveRecent lists the newest books across all libraries, newest first.
 func (s *server) serveRecent(w http.ResponseWriter, r *http.Request) {
-	series, _, at := s.lib.snapshot()
+	series, _, at := s.getLib().snapshot()
 	perm := reqPerm(r)
 	var books []*Book
 	for _, sr := range series {
@@ -370,7 +370,7 @@ func (s *server) seriesEntry(r *http.Request, sr *Series) opdsEntry {
 }
 
 func (s *server) serveSeriesList(w http.ResponseWriter, r *http.Request) {
-	series, _, at := s.lib.snapshot()
+	series, _, at := s.getLib().snapshot()
 	perm := reqPerm(r)
 	f := s.newFeed(r, "series", "全部系列", kindNav)
 	f.Updated = at.UTC().Format(time.RFC3339)
@@ -390,7 +390,7 @@ func (s *server) serveSeriesRoute(w http.ResponseWriter, r *http.Request, rest s
 	perm := reqPerm(r)
 	if strings.HasSuffix(rest, "/thumbnail") {
 		id := strings.TrimSuffix(rest, "/thumbnail")
-		sr := s.lib.findSeries(id)
+		sr := s.getLib().findSeries(id)
 		if sr == nil || !perm.ok(sr.Rel) {
 			http.NotFound(w, r)
 			return
@@ -399,12 +399,12 @@ func (s *server) serveSeriesRoute(w http.ResponseWriter, r *http.Request, rest s
 		if cover == "" && len(sr.Books) > 0 {
 			cover = sr.Books[0].ID
 		}
-		s.serveCover(w, r, s.lib.findBook(cover))
+		s.serveCover(w, r, s.getLib().findBook(cover))
 		return
 	}
 	if strings.HasSuffix(rest, "/cover") {
 		id := strings.TrimSuffix(rest, "/cover")
-		sr := s.lib.findSeries(id)
+		sr := s.getLib().findSeries(id)
 		if sr == nil || !perm.ok(sr.Rel) {
 			http.NotFound(w, r)
 			return
@@ -413,10 +413,10 @@ func (s *server) serveSeriesRoute(w http.ResponseWriter, r *http.Request, rest s
 		if cover == "" && len(sr.Books) > 0 {
 			cover = sr.Books[0].ID
 		}
-		s.serveOriginalCover(w, r, s.lib.findBook(cover))
+		s.serveOriginalCover(w, r, s.getLib().findBook(cover))
 		return
 	}
-	sr := s.lib.findSeries(rest)
+	sr := s.getLib().findSeries(rest)
 	if sr == nil || !perm.ok(sr.Rel) {
 		http.NotFound(w, r)
 		return
@@ -528,7 +528,7 @@ func (s *server) serveBookRoute(w http.ResponseWriter, r *http.Request, rest str
 	}
 	if strings.HasSuffix(rest, "/thumbnail") {
 		id := strings.TrimSuffix(rest, "/thumbnail")
-		b := s.lib.findBook(id)
+		b := s.getLib().findBook(id)
 		if b == nil || !perm.ok(b.Rel) {
 			http.NotFound(w, r)
 			return
@@ -538,7 +538,7 @@ func (s *server) serveBookRoute(w http.ResponseWriter, r *http.Request, rest str
 	}
 	if strings.HasSuffix(rest, "/cover") {
 		id := strings.TrimSuffix(rest, "/cover")
-		b := s.lib.findBook(id)
+		b := s.getLib().findBook(id)
 		if b == nil || !perm.ok(b.Rel) {
 			http.NotFound(w, r)
 			return
@@ -546,7 +546,7 @@ func (s *server) serveBookRoute(w http.ResponseWriter, r *http.Request, rest str
 		s.serveOriginalCover(w, r, b)
 		return
 	}
-	b := s.lib.findBook(rest)
+	b := s.getLib().findBook(rest)
 	if b == nil || !perm.ok(b.Rel) {
 		http.NotFound(w, r)
 		return
@@ -678,7 +678,7 @@ func detectImageType(raw []byte) string {
 }
 
 func (s *server) serveBookFile(w http.ResponseWriter, r *http.Request, perm *dirPerm, id string) {
-	b := s.lib.findBook(id)
+	b := s.getLib().findBook(id)
 	if b == nil || !perm.ok(b.Rel) {
 		http.NotFound(w, r)
 		return
@@ -746,7 +746,7 @@ func contentDisposition(name string) string {
 }
 
 func (s *server) serveSearch(w http.ResponseWriter, r *http.Request) {
-	series, _, at := s.lib.snapshot()
+	series, _, at := s.getLib().snapshot()
 	perm := reqPerm(r)
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	f := s.newFeed(r, "search", "搜索："+q, kindAcq)

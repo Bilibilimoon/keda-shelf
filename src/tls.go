@@ -46,7 +46,9 @@ func (l *sniffListener) Accept() (net.Conn, error) {
 }
 
 func (l *sniffListener) classify(c net.Conn) (net.Conn, error) {
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	// A slow or silent client must not hold the accept loop for long; two
+	// seconds is plenty for the first byte of a TLS ClientHello or HTTP request.
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	br := bufio.NewReader(c)
 	first, err := br.Peek(1)
 	_ = c.SetReadDeadline(time.Time{})
