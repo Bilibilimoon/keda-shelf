@@ -206,6 +206,9 @@ cd keda-shelf
 以及事先导入的签名证书（`fnpack cert`）。构建前会校验 manifest 与
 `src/main.go` 的版本号一致，并运行 `go vet`、`go test`。
 
+正式发版用 `tools/release.sh vX.Y.Z "标题"`：构建签名包、打 tag、推送并上传
+GitHub Release（见 DEVELOPMENT.md §12）。
+
 详细说明（目录布局、生命周期脚本、网关鉴权、发版清单、平台坑）见
 [DEVELOPMENT.md](DEVELOPMENT.md)。
 

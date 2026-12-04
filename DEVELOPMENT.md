@@ -344,9 +344,16 @@ python3 tools/smoke_test.py --help
      pkg/mangagate/mangagate.fpk
    ```
 
-   上传前对 fpk 解包再扫一次（产物不在 git 里）。也可以直接用
-   `tools/release.sh vX.Y.Z "<标题>"`：它会校验工作区干净、跑 `build.sh`、
-   打 tag 推送并建 Release（不负责改版本号和写 release notes）。
+   上传前对 fpk 解包再扫一次（产物不在 git 里）：
+
+   ```bash
+   rm -rf /tmp/fpkscan && mkdir -p /tmp/fpkscan && cd /tmp/fpkscan
+   tar -xzf <仓库>/pkg/mangagate/mangagate.fpk && tar -xzf app.tgz -C app
+   grep -rIl -i -E "真实域名|本机路径|密钥" app/ ; strings app/server/mangagate-arm64 | grep -E "/vol1|/home/" | head
+   ```
+
+   也可以直接用 `tools/release.sh vX.Y.Z "<标题>"`：它会校验工作区干净、跑
+   `build.sh`、打 tag 推送并建 Release（不负责改版本号和写 release notes）。
 
 7. 在真机上用可达阅读器验证一遍（最大未自动化项）。
 
